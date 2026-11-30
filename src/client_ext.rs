@@ -7,8 +7,6 @@ use tonic::{
     service::interceptor::InterceptorLayer,
     transport::{Channel, Endpoint},
 };
-#[cfg(feature = "auth-middle")]
-use tower::{ServiceBuilder, util::Either};
 
 use crate::{
     client::{OpenFgaClient, OpenFgaServiceClient},
@@ -21,7 +19,8 @@ use crate::{
 
 #[cfg(feature = "auth-middle")]
 /// Specialization of the [`OpenFgaServiceClient`] that includes optional
-/// authentication with pre-shared keys (Bearer tokens) or client credentials.
+/// authentication with pre-shared keys (Bearer tokens), client credentials,
+/// or any [`middle::Authorizer`].
 /// For more fine-granular control, you can construct [`OpenFgaServiceClient`] directly
 /// using interceptors for Authentication.
 pub type BasicOpenFgaServiceClient = OpenFgaServiceClient<BasicAuthLayer>;
@@ -34,36 +33,46 @@ impl BasicOpenFgaServiceClient {
     /// * [`Error::InvalidEndpoint`] if the endpoint is not a valid URL.
     pub fn new_unauthenticated(endpoint: impl Into<url::Url>) -> Result<Self> {
         let endpoint = get_tonic_endpoint_logged(&endpoint.into())?;
-        let channel = endpoint.connect_lazy();
-        let intercepted = InterceptedService::new(channel, NoOpInterceptor);
-        let service = Either::Right(intercepted);
-        Ok(BasicOpenFgaServiceClient::new(service))
+        Ok(Self::connect_lazy_with(
+            &endpoint,
+            BasicAuthInterceptor::unauthenticated(),
+        ))
     }
 
-    /// Create a new client without authentication.
+    /// Create a new client that sends a pre-shared key as a Bearer token.
+    /// Pass the token without the `Bearer` prefix.
     ///
     /// # Errors
     /// * [`Error::InvalidEndpoint`] if the endpoint is not a valid URL.
-    /// * [`Error::InvalidToken`] if the token is not valid ASCII.
+    /// * [`Error::InvalidToken`] if the token is empty or holds a character other than visible ASCII without space.
     pub fn new_with_basic_auth(endpoint: impl Into<url::Url>, token: &str) -> Result<Self> {
-        let authorizer = middle::BearerTokenAuthorizer::new(token).map_err(|e| {
+        let authorizer = middle::Authorizer::bearer(token).map_err(|e| {
             tracing::error!("Could not construct OpenFGA client. Invalid token: {e}");
             Error::InvalidToken {
                 reason: e.to_string(),
             }
         })?;
-        let endpoint = get_tonic_endpoint_logged(&endpoint.into())?;
-        let channel = endpoint.connect_lazy();
-        let intercepted = InterceptedService::new(channel, authorizer);
-        let service = Either::Left(Either::Right(intercepted));
-        Ok(BasicOpenFgaServiceClient::new(service))
+        Self::new_with_authorizer(endpoint, &authorizer)
     }
 
-    /// Create a new client using client credentials.
+    /// Create a new client using client credentials. The client id and secret are sent to
+    /// the token endpoint in an HTTP Basic header (`client_secret_basic`). The token is
+    /// refreshed in the background before it expires.
+    ///
+    /// For another client authentication, such as `client_secret_post` or a JWT client assertion,
+    /// build a [`middle::Authorizer`] and pass it to [`Self::new_with_authorizer`].
+    ///
+    /// An `http` token endpoint works only with `localhost` and loopback addresses. For another
+    /// host, build the [`middle::Authorizer`] with `danger_allow_http(true)` and pass it to
+    /// [`Self::new_with_authorizer`].
+    ///
+    /// The token endpoint is reached over TLS with the certificates of the operating system,
+    /// which `SSL_CERT_FILE` and `SSL_CERT_DIR` can set.
     ///
     /// # Errors
     /// * [`Error::InvalidEndpoint`] if the endpoint is not a valid URL.
-    /// * [`Error::CredentialRefreshError`] if the client credentials could not be exchanged for a token.
+    /// * [`Error::CredentialRefreshError`] if the token endpoint URL or a scope is not valid,
+    ///   or the first token could not be fetched.
     pub async fn new_with_client_credentials(
         endpoint: impl Into<url::Url>,
         client_id: &str,
@@ -71,27 +80,50 @@ impl BasicOpenFgaServiceClient {
         token_endpoint: impl Into<url::Url>,
         scopes: &[&str],
     ) -> Result<Self> {
-        let builder = middle::BasicClientCredentialAuthorizer::basic_builder(
-            client_id,
-            client_secret,
+        let endpoint = get_tonic_endpoint_logged(&endpoint.into())?;
+        let authorizer = middle::Authorizer::client_credentials(
             token_endpoint.into(),
-        );
-        let authorizer = if scopes.is_empty() {
-            builder
-        } else {
-            builder.add_scopes(scopes)
-        }
+            middle::ClientAuthentication::client_secret_basic(client_id, client_secret),
+        )
+        .add_scopes(scopes)
         .build()
         .await
         .map_err(|e| {
-            tracing::error!("Could not construct OpenFGA client. Failed to fetch or refresh Client Credentials: {e}");
+            tracing::error!(
+                "Could not construct OpenFGA client. Failed to fetch or refresh Client Credentials: {}",
+                error_chain(&e)
+            );
             Error::CredentialRefreshError(e)
         })?;
+        Ok(Self::connect_lazy_with(
+            &endpoint,
+            BasicAuthInterceptor::from(&authorizer),
+        ))
+    }
+
+    /// Create a new client that authenticates every request with `authorizer`.
+    ///
+    /// Use it for any authentication of [`middle`]: for example the JWT bearer grant,
+    /// a JWT client assertion, or tokens from a `middle::TokenSource` of your own.
+    ///
+    /// # Errors
+    /// * [`Error::InvalidEndpoint`] if the endpoint is not a valid URL.
+    pub fn new_with_authorizer(
+        endpoint: impl Into<url::Url>,
+        authorizer: &middle::Authorizer,
+    ) -> Result<Self> {
         let endpoint = get_tonic_endpoint_logged(&endpoint.into())?;
-        let channel = endpoint.connect_lazy();
-        let intercepted = InterceptedService::new(channel, authorizer);
-        let service = Either::Left(Either::Left(intercepted));
-        Ok(BasicOpenFgaServiceClient::new(service))
+        Ok(Self::connect_lazy_with(
+            &endpoint,
+            BasicAuthInterceptor::from(authorizer),
+        ))
+    }
+
+    fn connect_lazy_with(endpoint: &Endpoint, interceptor: BasicAuthInterceptor) -> Self {
+        Self::new(InterceptedService::new(
+            endpoint.connect_lazy(),
+            interceptor,
+        ))
     }
 }
 
@@ -241,26 +273,55 @@ where
     }
 }
 
+/// The service of a [`BasicOpenFgaServiceClient`]: a channel with a [`BasicAuthInterceptor`].
 #[cfg(feature = "auth-middle")]
-pub type BasicAuthLayer = tower::util::Either<
-    tower::util::Either<
-        InterceptedService<Channel, middle::BasicClientCredentialAuthorizer>,
-        InterceptedService<Channel, middle::BearerTokenAuthorizer>,
-    >,
-    InterceptedService<Channel, NoOpInterceptor>,
->;
+pub type BasicAuthLayer = InterceptedService<Channel, BasicAuthInterceptor>;
+
+/// Puts the `Authorization` header of a [`middle::Authorizer`] on every request that has none,
+/// or, made with [`BasicAuthInterceptor::unauthenticated`], sends every request unchanged.
+///
+/// With a channel of your own, for example with your own TLS roots or timeouts,
+/// `OpenFgaServiceClient::with_interceptor(channel, BasicAuthInterceptor::from(&authorizer))`
+/// is a [`BasicOpenFgaServiceClient`].
+#[cfg(feature = "auth-middle")]
+#[derive(Clone, Debug)]
+pub struct BasicAuthInterceptor(Option<middle::Interceptor>);
 
 #[cfg(feature = "auth-middle")]
-#[derive(Clone, Copy, Debug)]
-pub struct NoOpInterceptor;
+impl BasicAuthInterceptor {
+    /// An interceptor that sends every request unchanged.
+    #[must_use]
+    pub fn unauthenticated() -> Self {
+        Self(None)
+    }
+}
 
 #[cfg(feature = "auth-middle")]
-impl tonic::service::Interceptor for NoOpInterceptor {
+impl From<&middle::Authorizer> for BasicAuthInterceptor {
+    fn from(authorizer: &middle::Authorizer) -> Self {
+        Self(Some(authorizer.interceptor()))
+    }
+}
+
+/// `error` and its sources, joined by `: `.
+#[cfg(feature = "auth-middle")]
+fn error_chain(error: &dyn std::error::Error) -> String {
+    std::iter::successors(Some(error), |e| e.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+#[cfg(feature = "auth-middle")]
+impl tonic::service::Interceptor for BasicAuthInterceptor {
     fn call(
         &mut self,
         request: tonic::Request<()>,
     ) -> std::result::Result<tonic::Request<()>, tonic::Status> {
-        Ok(request)
+        match &mut self.0 {
+            Some(interceptor) => interceptor.call(request),
+            None => Ok(request),
+        }
     }
 }
 
@@ -303,6 +364,80 @@ fn get_tonic_endpoint_logged(endpoint: &url::Url) -> Result<Endpoint> {
 #[cfg(test)]
 pub(crate) mod test {
     use needs_env_var::needs_env_var;
+
+    #[cfg(feature = "auth-middle")]
+    mod auth {
+        use tonic::service::Interceptor as _;
+
+        use super::super::*;
+
+        fn authorization_header(
+            interceptor: &mut BasicAuthInterceptor,
+            request: tonic::Request<()>,
+        ) -> Option<String> {
+            interceptor
+                .call(request)
+                .unwrap()
+                .metadata()
+                .get("authorization")
+                .map(|value| value.to_str().unwrap().to_string())
+        }
+
+        #[test]
+        fn an_unauthenticated_interceptor_sends_no_authorization_header() {
+            let mut interceptor = BasicAuthInterceptor::unauthenticated();
+            assert_eq!(
+                authorization_header(&mut interceptor, tonic::Request::new(())),
+                None
+            );
+        }
+
+        #[test]
+        fn a_bearer_authorizer_sets_the_authorization_header() {
+            let authorizer = middle::Authorizer::bearer("test-token").unwrap();
+            let mut interceptor = BasicAuthInterceptor::from(&authorizer);
+            assert_eq!(
+                authorization_header(&mut interceptor, tonic::Request::new(())),
+                Some("Bearer test-token".to_string())
+            );
+        }
+
+        #[test]
+        fn the_authorization_header_of_a_request_is_kept() {
+            let authorizer = middle::Authorizer::bearer("test-token").unwrap();
+            let mut interceptor = BasicAuthInterceptor::from(&authorizer);
+            let mut request = tonic::Request::new(());
+            request
+                .metadata_mut()
+                .insert("authorization", "Bearer own-token".parse().unwrap());
+            assert_eq!(
+                authorization_header(&mut interceptor, request),
+                Some("Bearer own-token".to_string())
+            );
+        }
+
+        #[tokio::test]
+        async fn client_credentials_refuse_an_http_token_endpoint_on_another_host() {
+            let err = BasicOpenFgaServiceClient::new_with_client_credentials(
+                url::Url::parse("http://localhost:8081").unwrap(),
+                "test-client",
+                "test-secret",
+                url::Url::parse("http://idp.example.com/token").unwrap(),
+                &[],
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    Error::CredentialRefreshError(middle::Error::Config(
+                        middle::ConfigError::HttpTokenUrl(host)
+                    )) if host == "idp.example.com"
+                ),
+                "{err}"
+            );
+        }
+    }
 
     // #[needs_env_var(TEST_OPENFGA_CLIENT_GRPC_URL)]
     #[cfg(feature = "auth-middle")]
