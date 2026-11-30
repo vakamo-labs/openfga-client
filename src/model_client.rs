@@ -11,10 +11,10 @@ use crate::{
     client::{
         BatchCheckItem, BatchCheckRequest, CheckRequest, CheckRequestTupleKey,
         ConsistencyPreference, ContextualTupleKeys, ExpandRequest, ExpandRequestTupleKey,
-        ListObjectsRequest, ListObjectsResponse, OpenFgaServiceClient, ReadRequest,
-        ReadRequestTupleKey, ReadResponse, Tuple, TupleKey, TupleKeyWithoutCondition, UsersetTree,
-        WriteRequest, WriteRequestDeletes, WriteRequestWrites,
-        batch_check_single_result::CheckResult,
+        ListObjectsRequest, ListObjectsResponse, ListUsersRequest, ListUsersResponse, Object,
+        OpenFgaServiceClient, ReadRequest, ReadRequestTupleKey, ReadResponse, Tuple, TupleKey,
+        TupleKeyWithoutCondition, UserTypeFilter, UsersetTree, WriteRequest, WriteRequestDeletes,
+        WriteRequestWrites, batch_check_single_result::CheckResult,
     },
     error::{Error, Result},
 };
@@ -120,7 +120,8 @@ struct ModelClientInner {
 
 #[cfg(feature = "auth-middle")]
 /// Specialization of the [`OpenFgaClient`] that includes optional
-/// authentication with pre-shared keys (Bearer tokens) or client credentials.
+/// authentication with pre-shared keys (Bearer tokens), client credentials,
+/// or any [`middle::Authorizer`].
 /// For more fine-granular control, construct [`OpenFgaClient`] directly
 /// with a custom [`OpenFgaServiceClient`].
 pub type BasicOpenFgaClient = OpenFgaClient<crate::client::BasicAuthLayer>;
@@ -613,6 +614,41 @@ where
             })
     }
 
+    /// List all users of the type in `user_filter` that have the given relation to `object`.
+    ///
+    /// OpenFGA requires the object and exactly one user filter, so this method sends both.
+    ///
+    /// # Errors
+    /// * [`Error::RequestFailed`] if the list-users request fails
+    pub async fn list_users(
+        &self,
+        object: impl Into<Object>,
+        relation: impl Into<String>,
+        user_filter: impl Into<UserTypeFilter>,
+        contextual_tuples: impl Into<Option<Vec<TupleKey>>>,
+        context: impl Into<Option<prost_wkt_types::Struct>>,
+    ) -> Result<tonic::Response<ListUsersResponse>> {
+        let request = ListUsersRequest {
+            store_id: self.store_id().to_string(),
+            authorization_model_id: self.authorization_model_id().to_string(),
+            object: Some(object.into()),
+            relation: relation.into(),
+            user_filters: vec![user_filter.into()],
+            contextual_tuples: contextual_tuples.into().unwrap_or_default(),
+            context: context.into(),
+            consistency: self.consistency().into(),
+        };
+
+        self.client
+            .clone()
+            .list_users(request.clone())
+            .await
+            .map_err(|e| {
+                tracing::error!("List-Users request failed with status {e}. Request: {request:?}");
+                Error::RequestFailed(Box::new(e))
+            })
+    }
+
     /// Delete all relations that other entities have to the given `object`, that
     /// is, all tuples with the "object" field set to the given `object`.
     ///
@@ -925,6 +961,59 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(tuples.len(), loop_count * tuples_per_loop);
+        }
+
+        #[tokio::test]
+        #[traced_test]
+        async fn test_list_users() {
+            let client = get_client_with_custom_roles_model().await;
+            for user in ["user:user1", "user:user2"] {
+                client
+                    .write(
+                        vec![TupleKey {
+                            user: user.to_string(),
+                            relation: "member".to_string(),
+                            object: "team:team1".to_string(),
+                            condition: None,
+                        }],
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            let users = client
+                .list_users(
+                    Object {
+                        r#type: "team".to_string(),
+                        id: "team1".to_string(),
+                    },
+                    "member",
+                    UserTypeFilter {
+                        r#type: "user".to_string(),
+                        relation: String::new(),
+                    },
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+                .into_inner()
+                .users;
+
+            let ids: HashSet<String> = users
+                .into_iter()
+                .map(|user| match user.user {
+                    Some(crate::client::user::User::Object(object)) => {
+                        format!("{}:{}", object.r#type, object.id)
+                    }
+                    other => panic!("expected a user object, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                ids,
+                HashSet::from(["user:user1".to_string(), "user:user2".to_string()])
+            );
         }
 
         #[tokio::test]

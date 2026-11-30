@@ -7,6 +7,7 @@ use crate::generated::ReadRequestTupleKey;
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, thiserror::Error, Clone)]
+#[non_exhaustive]
 pub enum Error {
     #[error("Multiple stores with the name `{0}` found")]
     AmbiguousStoreName(String),

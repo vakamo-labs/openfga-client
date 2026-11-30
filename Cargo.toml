@@ -3,7 +3,7 @@ name = "openfga-client"
 version = "0.6.1"
 edition = "2024"
 license = "Apache-2.0"
-description = "Type-safe client SDK for OpenFGA with optional Authorization Model management and Authentication (Bearer or Client Credentials)."
+description = "Type-safe client SDK for OpenFGA with optional Authorization Model management and Authentication (Bearer, Client Credentials, or any middle Authorizer)."
 repository = "https://github.com/vakamo-labs/openfga-client.git"
 authors = ["Christian Thiel"]
 include = ["/src", "**/**.rs", "LICENSE", "README.md", "!tmp/**"]
@@ -15,14 +15,20 @@ all = ["tls-rustls", "tls-native-roots", "auth-middle"]
 tls-rustls = ["tonic/tls-aws-lc"]
 tls-native-roots = ["tonic/tls-native-roots"]
 tls-webpki-roots = ["tonic/tls-webpki-roots"]
-auth-middle = ["dep:middle", "tower"]
+auth-middle = ["dep:middle"]
 
 [dependencies]
 async-stream = "0.3"
 futures = "0.3"
 futures-timer = "3.0.3"
 http = "1"
-middle = { version = "0.5.0", optional = true, features = ["tonic"] }
+# middle is part of the public API (`openfga_client::middle`, `new_with_authorizer`, `Error::CredentialRefreshError`):
+# a new 0.x version of middle is a breaking change of this crate.
+middle = { version = "0.6", optional = true, default-features = false, features = [
+    "oauth",
+    "rustls",
+    "tonic",
+] }
 prost = { version = "0.14", features = ["std"] }
 prost-types = "0.14"
 prost-wkt = "0.7"
@@ -34,7 +40,6 @@ tonic = { version = "0.14", default-features = false, features = [
     "transport",
 ] }
 tonic-prost = "0.14"
-tower = { version = "0.5", optional = true }
 tracing = "0.1"
 url = "2.5"
 

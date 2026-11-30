@@ -12,7 +12,7 @@
 //! [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 //! [![Tests](https://github.com/vakamo-labs/openfga-client/actions/workflows/ci.yaml/badge.svg)](https://github.com/vakamo-labs/openfga-client/actions/workflows/ci.yaml)
 //!
-//! OpenFGA Rust Client is a type-safe client for OpenFGA with optional Authorization Model management and Authentication (Bearer or Client Credentials).
+//! OpenFGA Rust Client is a type-safe client for OpenFGA with optional Authorization Model management and Authentication (Bearer, Client Credentials, or any `middle` Authorizer).
 //!
 //! ## Features
 //!
@@ -20,8 +20,8 @@
 //! * (JSON) Serialization and deserialization for Authorization Models in addition to protobuf Messages
 //! * Uses `vendored-protox` for well-known types - no `protoc`, `CMake` or C/C++ compiler needed. Rust files are pre-generated.
 //! * Optional Authorization Model management with Migration hooks. Ideal for stateless deployments. State is managed exclusively in OpenFGA. This enables fully automated model management by your Application without re-writing of Authorization Models on startup.
-//! * Optional Authentication (Bearer or Client Credentials) via the [Middle Crate](https://crates.io/crates/middle). (Feature: `auth-middle`)
-//! * Convenience functions like `read_all_tuples` (handles pagination), `get_store_by_name` and more.
+//! * Optional Authentication (Bearer, Client Credentials, or any `middle::Authorizer`) via the [Middle Crate](https://crates.io/crates/middle). (Feature: `auth-middle`)
+//! * Convenience functions like `read_all_pages` (handles pagination), `get_store_by_name` and more.
 //!
 //! # Usage
 //!
@@ -67,6 +67,34 @@
 //!     let token_endpoint = Url::parse("http://localhost:8081/token")?;
 //!     let scopes = vec!["scope1", "scope2"];
 //!     let service_client = BasicOpenFgaServiceClient::new_with_client_credentials(endpoint, client_id, client_secret, token_endpoint, &scopes).await?;
+//!
+//!     // Use the client to interact with OpenFGA
+//!     Ok(())
+//! }
+//! ```
+//!
+//! The client id and secret are sent in an HTTP Basic header. The token endpoint is reached over TLS with the certificates of the operating system, which `SSL_CERT_FILE` and `SSL_CERT_DIR` can set. An `http` token endpoint works only with `localhost` and loopback addresses. For another host, build the `middle::Authorizer` with `danger_allow_http(true)` and pass it to `new_with_authorizer`.
+//!
+//! ## Any `middle` Authorizer
+//!
+//! For any other authentication of [middle](https://crates.io/crates/middle), such as the client secret in the form body, a JWT client assertion,
+//! the JWT bearer grant or tokens from a `TokenSource` of your own, build a `middle::Authorizer` and pass it to `new_with_authorizer`.
+//! `openfga_client::middle` is the version of middle that this crate uses. For a JWT that middle signs itself, add middle 0.6 with the feature `jwt` and a crypto backend to your dependencies.
+//! ```no_run
+//! use openfga_client::{client::BasicOpenFgaServiceClient, middle, url::Url};
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let endpoint = Url::parse("http://localhost:8081")?;
+//!     let token_endpoint = Url::parse("https://identity.example.com/oauth2/token")?;
+//!     let authorizer = middle::Authorizer::client_credentials(
+//!         token_endpoint,
+//!         middle::ClientAuthentication::client_secret_post("your-client-id", "your-client-secret"),
+//!     )
+//!     .add_scope("openfga")
+//!     .build()
+//!     .await?;
+//!     let service_client = BasicOpenFgaServiceClient::new_with_authorizer(endpoint, &authorizer)?;
 //!
 //!     // Use the client to interact with OpenFGA
 //!     Ok(())
@@ -177,6 +205,8 @@
 //! ## Contributing
 //! Contributions are welcome! Please open an issue or submit a pull request on GitHub.
 
+#[cfg(feature = "auth-middle")]
+pub use middle;
 pub use prost_types;
 pub use prost_wkt_types;
 pub use tonic;
@@ -205,7 +235,7 @@ pub mod client {
     pub use open_fga_service_client::OpenFgaServiceClient;
 
     #[cfg(feature = "auth-middle")]
-    pub use super::client_ext::{BasicAuthLayer, BasicOpenFgaServiceClient};
+    pub use super::client_ext::{BasicAuthInterceptor, BasicAuthLayer, BasicOpenFgaServiceClient};
     #[cfg(feature = "auth-middle")]
     pub use super::model_client::BasicOpenFgaClient;
     pub use super::{
