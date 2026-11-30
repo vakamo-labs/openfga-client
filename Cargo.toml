@@ -7,7 +7,7 @@ description = "Type-safe client SDK for OpenFGA with optional Authorization Mode
 repository = "https://github.com/vakamo-labs/openfga-client.git"
 authors = ["Christian Thiel"]
 include = ["/src", "**/**.rs", "LICENSE", "README.md", "!tmp/**"]
-resolver = "2"
+resolver = "3"
 rust-version = "1.88.0"
 
 [features]
