@@ -81,6 +81,9 @@ The client id and secret are sent in an HTTP Basic header. The token endpoint is
 
 ## Any `middle` Authorizer
 For any other authentication of [middle](https://crates.io/crates/middle), such as the client secret in the form body, a JWT client assertion, the JWT bearer grant or tokens from a `TokenSource` of your own, build a `middle::Authorizer` and pass it to `new_with_authorizer`. `openfga_client::middle` is the version of middle that this crate uses. For a JWT that middle signs itself, add middle 0.6 with the feature `jwt` and a crypto backend to your dependencies.
+
+If OpenFGA rejects a token before it expires, the client requests a new one for later requests. The rejected request is not retried.
+
 ```rust
 use openfga_client::{client::BasicOpenFgaServiceClient, middle, url::Url};
 #[tokio::main]

@@ -15,13 +15,14 @@ all = ["tls-rustls", "tls-native-roots", "auth-middle"]
 tls-rustls = ["tonic/tls-aws-lc"]
 tls-native-roots = ["tonic/tls-native-roots"]
 tls-webpki-roots = ["tonic/tls-webpki-roots"]
-auth-middle = ["dep:middle"]
+auth-middle = ["dep:http-body", "dep:middle"]
 
 [dependencies]
 async-stream = "0.3"
 futures = "0.3"
 futures-timer = "3.0.3"
 http = "1"
+http-body = { version = "1", optional = true }
 # middle is part of the public API (`openfga_client::middle`, `new_with_authorizer`, `Error::CredentialRefreshError`):
 # a new 0.x version of middle is a breaking change of this crate.
 middle = { version = "0.6", optional = true, default-features = false, features = [
