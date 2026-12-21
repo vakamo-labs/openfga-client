@@ -80,6 +80,9 @@
 //! For any other authentication of [middle](https://crates.io/crates/middle), such as the client secret in the form body, a JWT client assertion,
 //! the JWT bearer grant or tokens from a `TokenSource` of your own, build a `middle::Authorizer` and pass it to `new_with_authorizer`.
 //! `openfga_client::middle` is the version of middle that this crate uses. For a JWT that middle signs itself, add middle 0.6 with the feature `jwt` and a crypto backend to your dependencies.
+//!
+//! If OpenFGA rejects a token before it expires, the client requests a new one for later requests. The rejected request is not retried.
+//!
 //! ```no_run
 //! use openfga_client::{client::BasicOpenFgaServiceClient, middle, url::Url};
 //!
@@ -218,6 +221,8 @@ pub use url;
 mod client_ext;
 mod conversions;
 mod model_client;
+#[cfg(feature = "auth-middle")]
+mod rejected_token;
 
 mod generated {
     #![allow(clippy::all)]
@@ -238,6 +243,8 @@ pub mod client {
     pub use super::client_ext::{BasicAuthInterceptor, BasicAuthLayer, BasicOpenFgaServiceClient};
     #[cfg(feature = "auth-middle")]
     pub use super::model_client::BasicOpenFgaClient;
+    #[cfg(feature = "auth-middle")]
+    pub use super::rejected_token::InvalidateRejectedToken;
     pub use super::{
         generated::*,
         model_client::{ConflictBehavior, OpenFgaClient, WriteOptions},
